@@ -84,6 +84,9 @@ celerybeat-schedule
 # Environments
 .env
 .venv
+poetry.toml
+star_observations.txt
+examples/output/
 env/
 venv/
 ENV/
