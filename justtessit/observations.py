@@ -1,170 +1,167 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
+"""Predict which TESS sectors observe a target."""
+
+from __future__ import annotations
+
+import csv
+from dataclasses import dataclass
+from datetime import datetime
+from functools import lru_cache
+from io import TextIOWrapper
+from pathlib import Path
+from urllib.request import urlopen
+
 import numpy as np
-from tess_stars2px import tess_stars2px_function_entry
 from astropy.coordinates import SkyCoord
+from tess_stars2px import tess_stars2px_function_entry
 
-#date of observation for each sector
-sectors = [['1', '2018-Jul-25', '2018-Aug-22'], 
-            ['2', '2018-Aug-22', '2018-Sep-20'], 
-            ['3', '2018-Sep-20', '2018-Oct-18'], 
-            ['4', '2018-Oct-18', '2018-Nov-15'], 
-            ['5', '2018-Nov-15', '2018-Dec-11'], 
-            ['6', '2018-Dec-11', '2019-Jan-07'], 
-            ['7', '2019-Jan-07', '2019-Feb-02'], 
-            ['8', '2019-Feb-02', '2019-Feb-28'], 
-            ['9', '2019-Feb-28', '2019-Mar-26'], 
-            ['10', '2019-Mar-26', '2019-Apr-22'], 
-            ['11', '2019-Apr-22', '2019-May-21'], 
-            ['12', '2019-May-21', '2019-Jun-19'], 
-            ['13', '2019-Jun-19', '2019-Jul-18'], 
-            ['14', '2019-Jul-18', '2019-Aug-15'], 
-            ['15', '2019-Aug-15', '2019-Sep-11'], 
-            ['16', '2019-Sep-11', '2019-Oct-07'], 
-            ['17', '2019-Oct-07', '2019-Nov-02'], 
-            ['18', '2019-Nov-02', '2019-Nov-27'], 
-            ['19', '2019-Nov-27', '2019-Dec-24'], 
-            ['20', '2019-Dec-24', '2020-Jan-21'], 
-            ['21', '2020-Jan-21', '2020-Feb-18'], 
-            ['22', '2020-Feb-18', '2020-Mar-18'], 
-            ['23', '2020-Mar-18', '2020-Apr-16'], 
-            ['24', '2020-Apr-16', '2020-May-13'], 
-            ['25', '2020-May-13', '2020-Jun-08'], 
-            ['26', '2020-Jun-08', '2020-Jul-04'],
-            ['27', '2020-Jul-04', '2020-Jul-30'], 
-            ['28', '2020-Jul-30', '2020-Aug-26'], 
-            ['29', '2020-Aug-26', '2020-Sep-22'], 
-            ['30', '2020-Sep-22', '2020-Oct-21'], 
-            ['31', '2020-Oct-21', '2020-Nov-19'], 
-            ['32', '2020-Nov-19', '2020-Dec-17'], 
-            ['33', '2020-Dec-17', '2021-Jan-13'], 
-            ['34', '2021-Jan-13', '2021-Feb-09'], 
-            ['35', '2021-Feb-09', '2021-Mar-07'], 
-            ['36', '2021-Mar-07', '2021-Apr-02'], 
-            ['37', '2021-Apr-02', '2021-Apr-28'], 
-            ['38', '2021-Apr-28', '2021-May-26'], 
-            ['39', '2021-May-26', '2021-Jun-24']]
+SECTOR_DATES_URL = "https://tess.mit.edu/wp-content/uploads/Years1-8_pointings_long.csv"
 
 
-def checkStar(star, savefile = True):
+@dataclass(frozen=True)
+class Observation:
+    """A predicted target position on a TESS detector."""
+
+    sector: int
+    camera: int
+    ccd: int
+    column: float
+    row: float
+
+
+def find_observations(ra: float, dec: float) -> tuple[Observation, ...]:
+    """Return predicted TESS detector visits for decimal-degree coordinates.
+
+    The prediction comes from ``tess-point``. Duplicate detector rows are
+    removed while preserving sector order.
     """
-    Returns the a file with TESS observations for a given star
-    
-    Parameters
-    ----------
-    star: str
-        Name of the star
-    savefile: bool
-        True if we want a txt file with the schedule
-        
-    Returns
-    -------
-    data: array
-        Observation schedule of the given stars
-    """
-    #our coordinates
-    ra, dec = _checkStarCoordinates(star)
-    #giving ids to the stars
-    star_id = [1]
-    #Lets see if TESS will look at it
-    outID, outEclipLong, outEclipLat, \
-    outSec, outCam, outCcd, \
-    outColPix, outRowPix, scinfo = tess_stars2px_function_entry(star_id,ra,dec)
-    observed_sectors = []
-    for i, j in enumerate(star_id):
-        sector = []
-        for ii, jj in enumerate(outID):
-            if j==jj:
-                sector.append(outSec[ii])
-        observed_sectors.append(sector)
-    #because I prefer the name of the start instead of RA and DEC
-    allStarList = [[i] for i in [star]]
-    for i, j in enumerate([star]):
-        if len(observed_sectors[i]) == 0:
-            allStarList[i].append(" Star not observed")
-        else:
-            for ii, jj in enumerate(observed_sectors[0]):
-                result = [" Observed in sector {0}: ".format(jj), 
-                          sectors[int(observed_sectors[0][ii])-1][1], " to ",
-                          sectors[int(observed_sectors[0][ii])-1][2]]
-                result = "".join(result)
-                allStarList[i].append(result)
-    #now a final list with start and end observations
-    data = np.squeeze(np.array(allStarList))
-    if savefile:
-        np.savetxt('star_observations.txt', data, delimiter='\t', newline='\r\n',
-                   comments='', fmt='%s')
-    return data
+    if not np.isfinite(ra) or not 0.0 <= ra < 360.0:
+        raise ValueError("ra must be finite and in the interval [0, 360)")
+    if not np.isfinite(dec) or not -90.0 <= dec <= 90.0:
+        raise ValueError("dec must be finite and in the interval [-90, 90]")
+
+    output = tess_stars2px_function_entry([1], [ra], [dec])
+    sectors, cameras, ccds, columns, rows = output[3:8]
+    found: list[Observation] = []
+    seen: set[tuple[int, int, int]] = set()
+    for sector, camera, ccd, column, row in zip(
+        sectors, cameras, ccds, columns, rows, strict=True
+    ):
+        key = (int(sector), int(camera), int(ccd))
+        if key in seen:
+            continue
+        seen.add(key)
+        found.append(Observation(*key, float(column), float(row)))
+    return tuple(found)
 
 
-def checkList(star_file, header = 0, savefile = True):
-    """
-    Returns the TESS observations for a given list of stars
-    
-    Parameters
-    ----------
-    star_file: str
-        File with the list of stars
-    header: int
-        Number of lines used as header
-    savefile: bool
-        True if we want a txt file with the schedule
-        
-    Returns
-    -------
-    data: array
-        Observation schedule of the given stars
-    """
-    #our stars
-    stars = np.loadtxt(star_file, skiprows = header, 
-                       unpack = True, dtype='str')
-    #lets check them one by one
-    results = []
-    for i,j in enumerate(stars):
-        result = "\n".join(checkStar(j))
-        results.append(result)
-    data = np.squeeze(np.array(results))
-    if savefile:
-        np.savetxt('star_observations.txt', data, delimiter='\t', newline='\r\n',
-                   comments='', fmt='%s')
-    return data
+@lru_cache(maxsize=1)
+def _load_sector_dates() -> dict[int, tuple[str, str]]:
+    """Load the latest provisional sector dates from the official MIT table."""
+    try:
+        response = urlopen(SECTOR_DATES_URL, timeout=10)  # noqa: S310
+        with response, TextIOWrapper(response, encoding="utf-8-sig") as stream:
+            rows = csv.DictReader(stream)
+            return {
+                int(row["Sector"]): _parse_date_range(row["Dates"])
+                for row in rows
+                if row.get("Sector") and row.get("Dates")
+            }
+    except (OSError, UnicodeError, ValueError, KeyError, csv.Error):
+        return {}
 
 
-def _checkListCoordinates(star_file, header = 0):
-    """
-        Returns the RA and DEC for a given list of stars
-        Parameters:
-            star_file = file with the list of stars
-            header = number of lines used as header
-    """
-    star = np.loadtxt(star_file, skiprows=header, unpack=True, dtype='str')
-    #astropy RA and DEC for our stars
-    star.reshape(star.size)
-    ra, dec = [], []
-    for i,j in enumerate(star):
-        ra.append(np.array(SkyCoord.from_name(j).ra))
-        dec.append(np.array(SkyCoord.from_name(j).dec))
-    ra = np.array(ra)
-    ra.reshape(ra.size)
-    dec = np.array(dec)
-    dec.reshape(dec.size)
-    return ra, dec
+def _parse_date_range(value: str) -> tuple[str, str]:
+    start, end = value.strip().split("-", maxsplit=1)
+    parsed = [
+        datetime.strptime(item, "%m/%d/%y").date().isoformat() for item in (start, end)
+    ]
+    return parsed[0], parsed[1]
 
 
-def _checkStarCoordinates(star):
-    """
-        Returns the RA and DEC for a given list of stars
-        Parameters:
-            star = name of the star
-    """
-    #astropy RA and DEC for our stars
-    ra, dec = [], []
-    for i,j in enumerate([star]):
-        ra.append(np.array(SkyCoord.from_name(j).ra))
-        dec.append(np.array(SkyCoord.from_name(j).dec))
-    ra = np.array(ra)
-    ra.reshape(ra.size)
-    dec = np.array(dec)
-    dec.reshape(dec.size)
-    return ra, dec
+def _write_lines(path: str | Path, lines: np.ndarray) -> None:
+    Path(path).write_text("\n".join(map(str, lines)) + "\n", encoding="utf-8")
 
+
+def check_coordinates(
+    ra: float,
+    dec: float,
+    *,
+    name: str | None = None,
+    savefile: str | Path | None = None,
+) -> np.ndarray:
+    """Return a readable TESS schedule for decimal-degree coordinates.
+
+    Sector dates are fetched from the official MIT TESS observing table. If
+    that table is temporarily unavailable, sector and detector predictions are
+    still returned without dates.
+    """
+    label = name or f"{ra:.6f}, {dec:.6f}"
+    observations = find_observations(ra, dec)
+    lines = [label]
+    if not observations:
+        lines.append("Star not observed")
+    else:
+        dates = _load_sector_dates()
+        for item in observations:
+            line = (
+                f"Observed in sector {item.sector} "
+                f"(camera {item.camera}, CCD {item.ccd})"
+            )
+            if item.sector in dates:
+                start, end = dates[item.sector]
+                line += f": {start} to {end}"
+            lines.append(line)
+    result = np.asarray(lines, dtype=str)
+    if savefile is not None:
+        _write_lines(savefile, result)
+    return result
+
+
+def check_star(star: str, *, savefile: str | Path | None = None) -> np.ndarray:
+    """Resolve a target name with Sesame and return its TESS schedule."""
+    if not star.strip():
+        raise ValueError("star must not be empty")
+    coordinate = SkyCoord.from_name(star)
+    return check_coordinates(
+        float(coordinate.ra.deg),
+        float(coordinate.dec.deg),
+        name=star,
+        savefile=savefile,
+    )
+
+
+def check_list(
+    star_file: str | Path,
+    *,
+    header: int = 0,
+    savefile: str | Path | None = None,
+) -> np.ndarray:
+    """Return schedules for target names listed one per line in a text file."""
+    if header < 0:
+        raise ValueError("header must be non-negative")
+    lines = Path(star_file).read_text(encoding="utf-8").splitlines()[header:]
+    stars = [line.strip() for line in lines if line.strip()]
+    results = np.asarray(["\n".join(check_star(star)) for star in stars], dtype=str)
+    if savefile is not None:
+        _write_lines(savefile, results)
+    return results
+
+
+def checkStar(star: str, savefile: bool | str | Path = True) -> np.ndarray:
+    """Compatibility wrapper for :func:`check_star`.
+
+    New code should use the snake-case API, which does not write a file unless
+    a path is explicitly supplied.
+    """
+    path = "star_observations.txt" if savefile is True else savefile or None
+    return check_star(star, savefile=path)
+
+
+def checkList(
+    star_file: str | Path,
+    header: int = 0,
+    savefile: bool | str | Path = True,
+) -> np.ndarray:
+    """Compatibility wrapper for :func:`check_list`."""
+    path = "star_observations.txt" if savefile is True else savefile or None
+    return check_list(star_file, header=header, savefile=path)
