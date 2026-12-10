@@ -17,8 +17,14 @@ products for proposal-critical or archival work.
 ---
 ## Installation
 
-justTESSit supports Python 3.11–3.14. It is not currently published on PyPI,
-so install it from the GitHub repository:
+justTESSit supports Python 3.11–3.14. Once a release is available on PyPI,
+install it with:
+
+```bash
+python -m pip install justtessit
+```
+
+To install the latest code from GitHub:
 
 ```bash
 python -m pip install \
@@ -37,8 +43,7 @@ make check-all
 ---
 ## Usage
 
-Checking decimal-degree coordinates is deterministic and requires no target
-name lookup:
+To check decimal-degree coordinates without resolving a target name:
 
 ```python
 from justtessit import check_coordinates
@@ -55,12 +60,15 @@ Astropy:
 from justtessit import check_star
 
 schedule = check_star("Pi Mensae")
+for line in schedule:
+    print(line)
 ```
 
-Name resolution and the optional date lookup require internet access. If the
-MIT date table is unavailable, `justTESSit` still returns the sector, camera,
-and CCD predictions. Pass `savefile="schedule.txt"` to either function to save
-the readable result; modern APIs do not create files by default.
+`check_star` requires internet access to resolve the target name. Both
+`check_star` and `check_coordinates` look up sector dates when observations
+are predicted. If the MIT date table is unavailable, they still return the
+sector, camera, and CCD predictions. Pass `savefile="schedule.txt"` to save
+the readable result.
 
 For structured results without date lookup:
 
@@ -84,13 +92,14 @@ make run-tests        # unit tests with coverage
 make run-examples     # offline-capable coordinate example
 make run-online-example  # target-list and name-resolution example
 make check-package    # validate wheel and source distribution
-make check-all        # run all checks
+make check-all        # static checks, unit tests, and package validation
 ```
 
-GitHub Actions runs these checks on Python 3.11–3.14. Tests mock remote services,
-so CI does not depend on Sesame or the MIT schedule endpoint. The explicit
-online example checks five names from `examples/list_of_stars.txt`, checks
-Gliese 581 individually, and saves its list result under `examples/output/`.
+GitHub Actions runs unit tests on Python 3.11–3.14 and runs static checks, the
+coordinate example, and package validation on Python 3.12. The unit tests mock
+remote services. The online example checks five names from
+`examples/list_of_stars.txt` and Gliese 581 individually, and saves its list
+result under `examples/output/`.
 
 ---
 ## Data provenance and limitations
